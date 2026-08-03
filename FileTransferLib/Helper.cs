@@ -1,8 +1,8 @@
-﻿using System;
+﻿using DoenaSoft.AbstractionLayer.IOServices;
+using DoenaSoft.AbstractionLayer.UIServices;
+using System;
 using System.Collections.Generic;
 using System.Linq;
-using DoenaSoft.AbstractionLayer.IOServices;
-using DoenaSoft.AbstractionLayer.UIServices;
 
 namespace DoenaSoft.FileTransferManager;
 
@@ -29,7 +29,8 @@ public static class Helper
     {
         var sourceFolderBase = sourceFolderItem.SourceFolder.Parent; //SourceFolder can never be the drive letter
 
-        var relativeSourcePath = sourceFile.Folder.FullName.Substring(sourceFolderBase.FullName.Length);
+        var relativeSourcePath = sourceFile.Folder.FullName.Substring(sourceFolderBase.FullName.Length)
+            .TrimStart(System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar);
 
         var ioServices = sourceFile.IOServices;
 
@@ -56,12 +57,12 @@ public static class Helper
 
                     foreach (var file in files)
                     {
-                        bytes += (long)file.Length;
+                        bytes += file.Length;
                     }
                 }
                 else if (item.SourceFile?.Exists == true)
                 {
-                    bytes += (long)item.SourceFile.Length;
+                    bytes += item.SourceFile.Length;
                 }
             }
 
@@ -127,14 +128,14 @@ public static class Helper
 
             foreach (var item in driveGroup)
             {
-                driveBytes += (long)item.SourceFile.Length;
+                driveBytes += item.SourceFile.Length;
             }
 
             var drive = ioServices.GetDrive(driveGroup.Key);
 
-            if ((long)drive.AvailableFreeSpace <= driveBytes)
+            if (drive.AvailableFreeSpace <= driveBytes)
             {
-                view.ShowMessageBox($"Target is Full!{Environment.NewLine}Available: {FormatBytes((long)drive.AvailableFreeSpace)}{Environment.NewLine}Needed: {FormatBytes(driveBytes)}"
+                view.ShowMessageBox($"Target is Full!{Environment.NewLine}Available: {FormatBytes(drive.AvailableFreeSpace)}{Environment.NewLine}Needed: {FormatBytes(driveBytes)}"
                     , "Target Full", MessageButtons.OK, MessageIcon.Warning);
 
                 return (-1, 1);
