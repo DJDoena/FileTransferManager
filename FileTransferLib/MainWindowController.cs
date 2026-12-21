@@ -209,7 +209,7 @@ public sealed class MainWindowController
             ShowNewFolderButton = true,
             Description = "Select Target Folder to Copy",
             SelectedPath = this.GetExistingPath(_selectedTargetPath),
-            RootFolder = Environment.SpecialFolder.MyComputer
+            RootFolder = Environment.SpecialFolder.Desktop
         };
 
         if (_uiServices.ShowFolderBrowserDialog(options, out var selectedFolder))

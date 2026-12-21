@@ -2,7 +2,7 @@ namespace DoenaSoft.FileTransferManager;
 
 public sealed class FileFilterPreview
 {
-    public static readonly FileFilterPreview Unavailable = new FileFilterPreview(false, 0, 0);
+    public static readonly FileFilterPreview Unavailable;
 
     public bool IsAvailable { get; }
 
@@ -34,6 +34,13 @@ public sealed class FileFilterPreview
 
             return text;
         }
+    }
+
+    static FileFilterPreview()
+    {
+        Unavailable = new FileFilterPreview(false
+            , 0
+            , 0);
     }
 
     public FileFilterPreview(int fileCount

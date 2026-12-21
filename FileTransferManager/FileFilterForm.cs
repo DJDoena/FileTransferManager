@@ -41,7 +41,7 @@ internal sealed class FileFilterForm : Form
         {
             Location = new Point(12, 54),
             Size = new Size(436, 36),
-            Text = "Only copy files matching (separate several patterns with ';', e.g. *.mkv;*.mp4):",
+            Text = "Only copy files matching (separate several patterns with ';', e.g. *.mp3;*.mkv):",
         };
 
         _fileFilterTextBox = new TextBox()

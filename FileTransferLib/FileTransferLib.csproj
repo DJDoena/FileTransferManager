@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
 	  <AssemblyName>FileTransferLib</AssemblyName>
@@ -11,8 +11,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="DoenaSoft.AbstractionLayer.IO" Version="6.0.6" />
-    <PackageReference Include="DoenaSoft.AbstractionLayer.UI" Version="2.0.7" />
+    <PackageReference Include="DoenaSoft.AbstractionLayer.IO" Version="7.1.0" />
+    <PackageReference Include="DoenaSoft.AbstractionLayer.UI" Version="2.0.8" />
   </ItemGroup>
 
 </Project>

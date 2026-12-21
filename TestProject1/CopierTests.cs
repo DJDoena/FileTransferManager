@@ -32,8 +32,8 @@ public sealed class CopierTests
 
         await RunToCompletion(items, OverwriteMode.Ask);
 
-        _ioServices.File.Received(1).Copy(@"C:\Src\a.bin", @"D:\Dst\a.bin", true);
-        _ioServices.File.Received(1).Copy(@"C:\Src\b.bin", @"D:\Dst\b.bin", true);
+        AssertCopied(@"C:\Src\a.bin", @"D:\Dst\a.bin");
+        AssertCopied(@"C:\Src\b.bin", @"D:\Dst\b.bin");
 
         CollectionAssert.AreEqual(new[] { 10, 30 }, _progress.Reports.Select(report => report.Value).ToArray());
         Assert.IsTrue(_progress.Reports.All(report => report.Maximum == 30));
@@ -57,7 +57,7 @@ public sealed class CopierTests
 
         await RunToCompletion([item], OverwriteMode.Never);
 
-        _ioServices.File.DidNotReceiveWithAnyArgs().Copy(default, default, default);
+        AssertNothingCopied();
         Assert.AreEqual(0, _progress.Reports.Last().Maximum);
     }
 
@@ -68,7 +68,7 @@ public sealed class CopierTests
 
         await RunToCompletion([item], OverwriteMode.Always);
 
-        _ioServices.File.Received(1).Copy(@"C:\Src\a.bin", @"D:\Dst\a.bin", true);
+        AssertCopied(@"C:\Src\a.bin", @"D:\Dst\a.bin");
     }
 
     [TestMethod]
@@ -82,7 +82,7 @@ public sealed class CopierTests
         await RunToCompletion([item], OverwriteMode.Ask);
 
         _view.Received(1).ShowMessageBox(Arg.Any<string>(), "Overwrite?", MessageButtons.YesNoCancel, MessageIcon.Question);
-        _ioServices.File.DidNotReceiveWithAnyArgs().Copy(default, default, default);
+        AssertNothingCopied();
     }
 
     [TestMethod]
@@ -90,9 +90,7 @@ public sealed class CopierTests
     {
         var item = CreateItem(@"C:\Src\a.bin", 10, targetExists: false);
 
-        _ioServices.File
-            .When(file => file.Copy(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>()))
-            .Do(_ => throw new InvalidOperationException("boom"));
+        SetupCopy(@"C:\Src\a.bin", @"D:\Dst\a.bin", _ => throw new InvalidOperationException("boom"));
 
         await RunToCompletion([item], OverwriteMode.Always);
 
@@ -100,22 +98,50 @@ public sealed class CopierTests
     }
 
     [TestMethod]
-    public async Task Abort_WhileCopying_StopsAfterCurrentFileAndReportsCancellation()
+    public async Task RunAsync_IoErrorWhileCopying_RollsBackBytesAndAsksToContinue()
     {
-        var first = CreateItem(@"C:\Src\a.bin", 10, targetExists: false);
+        var failing = CreateItem(@"C:\Src\a.bin", 10, targetExists: false);
+        var next = CreateItem(@"C:\Src\b.bin", 20, targetExists: false);
+
+        SetupCopy(@"C:\Src\a.bin", @"D:\Dst\a.bin", call =>
+        {
+            call.ArgAt<IProgress<long>>(3).Report(5);
+
+            throw new IOException("disk full");
+        });
+
+        _view.ShowMessageBox(Arg.Any<string>(), "Continue?", MessageButtons.YesNo, MessageIcon.Question)
+            .Returns(MessageResult.Yes);
+
+        await RunToCompletion([failing, next], OverwriteMode.Always);
+
+        AssertCopied(@"C:\Src\b.bin", @"D:\Dst\b.bin");
+        Assert.AreEqual(20, _progress.Reports.Last().Bytes);
+    }
+
+    [TestMethod]
+    public async Task Abort_WhileCopyingAFile_CancelsTheTokenSkipsRemainingFilesAndReportsCancellation()
+    {
+        var first = CreateItem(@"C:\Src\a.bin", 10, targetExists: true);
         var second = CreateItem(@"C:\Src\b.bin", 20, targetExists: false);
 
         using var copyStarted = new ManualResetEventSlim();
         using var releaseCopy = new ManualResetEventSlim();
 
-        _ioServices.File
-            .When(file => file.Copy(@"C:\Src\a.bin", Arg.Any<string>(), Arg.Any<bool>()))
-            .Do(_ =>
-            {
-                copyStarted.Set();
+        var tokenCancelled = false;
 
-                releaseCopy.Wait(TimeSpan.FromSeconds(10));
-            });
+        SetupCopy(@"C:\Src\a.bin", @"D:\Dst\a.bin", call =>
+        {
+            var token = call.ArgAt<CancellationToken>(4);
+
+            copyStarted.Set();
+
+            releaseCopy.Wait(TimeSpan.FromSeconds(10));
+
+            tokenCancelled = token.IsCancellationRequested;
+
+            token.ThrowIfCancellationRequested();
+        });
 
         var copier = new Copier([first, second], OverwriteMode.Always, 1, _progress, _view, _ioServices);
 
@@ -129,7 +155,8 @@ public sealed class CopierTests
 
         await task;
 
-        _ioServices.File.DidNotReceive().Copy(@"C:\Src\b.bin", Arg.Any<string>(), Arg.Any<bool>());
+        Assert.IsTrue(tokenCancelled, "The cancellation token was not passed to the copy.");
+        AssertNothingCopied(@"C:\Src\b.bin");
         _view.Received(1).ShowMessageBox(Arg.Any<string>(), "Cancelled", MessageButtons.OK, MessageIcon.Warning);
     }
 
@@ -162,7 +189,37 @@ public sealed class CopierTests
 
         _ioServices.GetFile(targetPath).Returns(targetFile);
 
+        // the real implementation reports the bytes copied so far for the file
+        SetupCopy(sourcePath, targetPath, call => call.ArgAt<IProgress<long>>(3).Report(length));
+
         return new CopyItem(sourceFile, targetFolder);
+    }
+
+    private void SetupCopy(string sourcePath
+        , string targetPath
+        , Action<NSubstitute.Core.CallInfo> action)
+    {
+        _ioServices.File
+            .When(file => file.Copy(sourcePath, targetPath, true, Arg.Any<IProgress<long>>(), Arg.Any<CancellationToken>()))
+            .Do(action);
+    }
+
+    private void AssertCopied(string sourcePath
+        , string targetPath)
+    {
+        _ioServices.File.Received(1).Copy(sourcePath, targetPath, true, Arg.Any<IProgress<long>>(), Arg.Any<CancellationToken>());
+    }
+
+    private void AssertNothingCopied(string sourcePath = null)
+    {
+        if (sourcePath == null)
+        {
+            _ioServices.File.DidNotReceiveWithAnyArgs().Copy(default, default, default, default, default);
+        }
+        else
+        {
+            _ioServices.File.DidNotReceive().Copy(sourcePath, Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<IProgress<long>>(), Arg.Any<CancellationToken>());
+        }
     }
 
     private sealed class CollectingProgress : IProgress<CopyProgress>

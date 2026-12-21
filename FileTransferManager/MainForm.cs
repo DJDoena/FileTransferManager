@@ -68,7 +68,7 @@ internal partial class MainForm : Form, IMainWindowView, IFileFilterPrompt
             ShowNewFolderButton = false,
             Description = "Select Source Folder to Copy",
             SelectedPath = _controller.ExistingSelectedSourcePath,
-            RootFolder = Environment.SpecialFolder.MyComputer
+            RootFolder = Environment.SpecialFolder.Desktop
         };
 
         if (_uiServices.ShowFolderBrowserDialog(options, out var selectedFolder))

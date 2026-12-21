@@ -15,12 +15,12 @@ public sealed class CopyItem
     public IFolderInfo TargetFolder { get; }
 
     /// <summary>
-    /// One or more search patterns separated by ';' (e.g. "*.mkv;*.mp4"). Only relevant for folder items.
+    /// One or more search patterns separated by ';' (e.g. "*.mp3;*.mkv"). Only relevant for folder items.
     /// </summary>
     public string FileFilter { get; }
 
     public IEnumerable<string> FileFilterPatterns
-        => this.FileFilter.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+        => this.FileFilter.Split([';'], StringSplitOptions.RemoveEmptyEntries);
 
     public string DisplayText
     {

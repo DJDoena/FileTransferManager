@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -8,8 +8,10 @@ using DoenaSoft.AbstractionLayer.UIServices;
 
 namespace DoenaSoft.FileTransferManager;
 
-public sealed class Copier
+public sealed partial class Copier
 {
+    private static readonly TimeSpan ProgressInterval;
+
     private DateTime _start;
 
     private long _bytes;
@@ -28,7 +30,12 @@ public sealed class Copier
 
     private readonly IIOServices _ioServices;
 
-    private readonly CancellationTokenSource _cancellation = new CancellationTokenSource();
+    private readonly CancellationTokenSource _cancellation;
+
+    static Copier()
+    {
+        ProgressInterval = TimeSpan.FromMilliseconds(100);
+    }
 
     /// <param name="progress">Receives progress reports from a background thread; use a <see cref="Progress{T}"/> created on the UI thread to get them marshalled.</param>
     /// <param name="view">Is asked for decisions and shows messages from a background thread; it has to marshal to the UI thread itself.</param>
@@ -45,6 +52,7 @@ public sealed class Copier
         _progress = progress;
         _view = view;
         _ioServices = ioServices;
+        _cancellation = new CancellationTokenSource();
     }
 
     /// <summary>
@@ -140,18 +148,24 @@ public sealed class Copier
 
     private bool OverwriteFile(CopyItem item, IFileInfo targetFile)
     {
+        var bytesBeforeFile = _bytes;
+
         try
         {
-            _ioServices.File.Copy(item.SourceFile.FullName, targetFile.FullName, true);
+            var fileProgress = new FileProgress(this, bytesBeforeFile);
+
+            _ioServices.File.Copy(item.SourceFile.FullName, targetFile.FullName, true, fileProgress, _cancellation.Token);
         }
         catch (System.IO.IOException ioEx)
         {
+            _bytes = bytesBeforeFile;
+
+            this.ReportProgress();
+
             var continueDecision = this.ShowTimedMessageBox($"{ioEx.Message}\nContinue?", "Continue?", MessageButtons.YesNo, MessageIcon.Question);
 
             return continueDecision == MessageResult.Yes;
         }
-
-        _bytes += (long)item.SourceFile.Length;
 
         this.ReportProgress();
 
