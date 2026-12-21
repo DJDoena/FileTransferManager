@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using DoenaSoft.AbstractionLayer.IOServices;
 using DoenaSoft.AbstractionLayer.UIServices;
@@ -23,12 +24,6 @@ internal partial class MainForm : Form, IMainWindowView, IFileFilterPrompt
 
     private IEnumerable<CopyItem> SourceListBoxItems
         => SourceListBox.Items.Cast<CopyItem>().ToList();
-
-    int IMainWindowView.ProgressBarMax
-    {
-        get => CopyProgressBar.Maximum;
-        set => CopyProgressBar.Maximum = value;
-    }
 
     public MainForm(IIOServices iOServices
         , IUIServices formUIServices)
@@ -152,11 +147,11 @@ internal partial class MainForm : Form, IMainWindowView, IFileFilterPrompt
         }
     }
 
-    private void OnCopyButtonClick(object sender, EventArgs e)
+    private async void OnCopyButtonClick(object sender, EventArgs e)
     {
         if (_copier == null)
         {
-            this.StartCopy();
+            await this.StartCopyAsync();
         }
         else
         {
@@ -166,7 +161,7 @@ internal partial class MainForm : Form, IMainWindowView, IFileFilterPrompt
         }
     }
 
-    private void StartCopy()
+    private async Task StartCopyAsync()
     {
         if (TaskbarManager.IsPlatformSupported)
         {
@@ -223,11 +218,18 @@ internal partial class MainForm : Form, IMainWindowView, IFileFilterPrompt
 
         var overwrite = (OverwriteMode)Enum.Parse(typeof(OverwriteMode), OverwriteComboBox.Text);
 
-        _copier = new Copier(targetItems.AsReadOnly(), overwrite, divider, this, _ioServices);
+        _copier = new Copier(targetItems.AsReadOnly(), overwrite, divider, new Progress<CopyProgress>(this.OnCopyProgress), this, _ioServices);
 
-        _copier.CopyFinished += this.OnCopyFinished;
+        try
+        {
+            await _copier.RunAsync();
+        }
+        finally
+        {
+            _copier = null;
 
-        _copier.Start();
+            this.OnCopyFinished();
+        }
     }
 
     private void SwitchUI(bool enable)
@@ -259,11 +261,18 @@ internal partial class MainForm : Form, IMainWindowView, IFileFilterPrompt
         this.UseWaitCursor = inverse;
     }
 
-    private void OnCopyFinished(object sender, EventArgs e)
+    private void OnCopyFinished()
     {
-        _copier.CopyFinished -= this.OnCopyFinished;
+        if (TaskbarManager.IsPlatformSupported)
+        {
+            TaskbarManager.Instance.SetProgressState(TaskbarProgressBarState.NoProgress);
+        }
 
-        _copier = null;
+        CopyProgressBar.Style = ProgressBarStyle.Continuous;
+
+        CopyProgressBar.Value = CopyProgressBar.Maximum;
+
+        RemaingLabel.Text = ".....";
 
         this.SwitchUI(true);
     }
@@ -306,41 +315,31 @@ internal partial class MainForm : Form, IMainWindowView, IFileFilterPrompt
         }
     }
 
-    public void UpdateProgressBar(long bytes, long divider, DateTime start)
+    private void OnCopyProgress(CopyProgress progress)
     {
-        if (bytes == -1)
+        // a late report can arrive after the copy has finished
+        if (_copier == null)
         {
-            if (TaskbarManager.IsPlatformSupported)
-            {
-                TaskbarManager.Instance.SetProgressState(TaskbarProgressBarState.NoProgress);
-            }
-
-            CopyProgressBar.Style = ProgressBarStyle.Continuous;
-
-            CopyProgressBar.Value = CopyProgressBar.Maximum;
-
-            RemaingLabel.Text = ".....";
+            return;
         }
-        else
+
+        CopyProgressBar.Maximum = progress.Maximum;
+
+        if (progress.Value > 0 && CopyProgressBar.Style == ProgressBarStyle.Marquee)
         {
-            var value = (int)(bytes / divider);
+            this.SetIndeterminateProgress(false);
+        }
 
-            if (value > 0 && CopyProgressBar.Style == ProgressBarStyle.Marquee)
-            {
-                this.SetIndeterminateProgress(false);
-            }
+        if (TaskbarManager.IsPlatformSupported && !this.IsIndeterminateProgress)
+        {
+            TaskbarManager.Instance.SetProgressValue(progress.Value, CopyProgressBar.Maximum);
+        }
 
-            if (TaskbarManager.IsPlatformSupported && !this.IsIndeterminateProgress)
-            {
-                TaskbarManager.Instance.SetProgressValue(value, CopyProgressBar.Maximum);
-            }
+        CopyProgressBar.Value = progress.Value;
 
-            CopyProgressBar.Value = value;
-
-            if (CopyProgressBar.Value != 0)
-            {
-                this.SetRemaingLabelText(bytes, start);
-            }
+        if (CopyProgressBar.Value != 0)
+        {
+            this.SetRemaingLabelText(progress.Bytes, progress.Start);
         }
 
         CopyProgressBar.Update();

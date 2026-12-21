@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -40,64 +41,17 @@ public partial class MainWindow : Window, IMainWindowView, IFileFilterPrompt
     private IEnumerable<CopyItem> SourceListBoxItems
         => [.. SourceListBox.Items.Cast<CopyItem>()];
 
-    public bool InvokeRequired
-        => !this.Dispatcher.CheckAccess();
-
-    public int ProgressBarMax
-    {
-        get => (int)CopyProgressBar.Maximum;
-        set => CopyProgressBar.Maximum = value;
-    }
-
-    public object Invoke(Delegate method)
-    {
-        // If we're already on the UI thread invoke directly to avoid unnecessary
-        // cross-thread marshalling. Otherwise dispatch to the UI thread.
-        var result = this.Dispatcher.CheckAccess()
-            ? method.DynamicInvoke()
-            : this.Dispatcher.Invoke(method);
-
-        return result;
-    }
-
     public MessageResult ShowMessageBox(string message
         , string title
-        , MessageButtons buttons, MessageIcon icon)
-        => _uiServices.ShowMessageBox(message, title, buttons, icon);
-
-    public void UpdateProgressBar(long bytes
-        , long divider
-        , DateTime start)
+        , MessageButtons buttons
+        , MessageIcon icon)
     {
-        if (bytes == -1)
-        {
-            TaskbarInfo.ProgressState = TaskbarItemProgressState.None;
+        // the copier calls this from a background thread
+        var result = this.Dispatcher.CheckAccess()
+            ? _uiServices.ShowMessageBox(message, title, buttons, icon)
+            : this.Dispatcher.Invoke(() => _uiServices.ShowMessageBox(message, title, buttons, icon));
 
-            CopyProgressBar.IsIndeterminate = false;
-            CopyProgressBar.Value = CopyProgressBar.Maximum;
-
-            RemainingLabel.Content = ".....";
-
-            return;
-        }
-
-        var value = (int)(bytes / divider);
-
-        if (value == 0)
-        {
-            return;
-        }
-
-        CopyProgressBar.IsIndeterminate = false;
-
-        TaskbarInfo.ProgressState = TaskbarItemProgressState.Normal;
-        TaskbarInfo.ProgressValue = CopyProgressBar.Maximum > 0
-            ? value / CopyProgressBar.Maximum
-            : 0;
-
-        CopyProgressBar.Value = value;
-
-        RemainingLabel.Content = Helper.FormatRemainingTime(bytes, start, (int)CopyProgressBar.Maximum, value);
+        return result;
     }
 
     public bool TryGetFileFilter(IFolderInfo folder
@@ -116,17 +70,6 @@ public partial class MainWindow : Window, IMainWindowView, IFileFilterPrompt
             : null;
 
         return accepted;
-    }
-
-    public void Refresh()
-    {
-        Action refresh = () =>
-        {
-            this.InvalidateVisual();
-            this.UpdateLayout();
-        };
-
-        this.Invoke(refresh);
     }
 
     private void OnAddFolderClick(object sender, RoutedEventArgs e)
@@ -255,11 +198,11 @@ public partial class MainWindow : Window, IMainWindowView, IFileFilterPrompt
         this.FormatBytes();
     }
 
-    private void OnCopyClick(object sender, RoutedEventArgs e)
+    private async void OnCopyClick(object sender, RoutedEventArgs e)
     {
         if (_copier == null)
         {
-            this.StartCopy();
+            await this.StartCopyAsync();
         }
         else
         {
@@ -269,7 +212,7 @@ public partial class MainWindow : Window, IMainWindowView, IFileFilterPrompt
         }
     }
 
-    private void StartCopy()
+    private async Task StartCopyAsync()
     {
         TaskbarInfo.ProgressState = TaskbarItemProgressState.Normal;
         TaskbarInfo.ProgressValue = 0;
@@ -326,39 +269,57 @@ public partial class MainWindow : Window, IMainWindowView, IFileFilterPrompt
 
         CopyProgressBar.IsIndeterminate = true;
 
+        _copier = new Copier(targetItems.AsReadOnly(), overwrite, divider, new Progress<CopyProgress>(this.OnCopyProgress), this, _ioServices);
+
         try
         {
-            _copier = new Copier(targetItems.AsReadOnly(), overwrite, divider, this, _ioServices);
-
-            _copier.CopyFinished += this.OnCopyFinished;
-
-            _copier.Start();
+            await _copier.RunAsync();
         }
-        catch
+        finally
         {
             _copier = null;
 
-            CopyProgressBar.IsIndeterminate = false;
-            TaskbarInfo.ProgressState = TaskbarItemProgressState.None;
-
-            this.SwitchUI(true);
-
-            throw;
+            this.OnCopyFinished();
         }
     }
 
-    private void OnCopyFinished(object sender, EventArgs e)
+    private void OnCopyProgress(CopyProgress progress)
     {
-        // CopyFinished may be raised from a timer thread after an abort
-        Action finish = () =>
+        // a late report can arrive after the copy has finished
+        if (_copier == null)
         {
-            _copier.CopyFinished -= this.OnCopyFinished;
-            _copier = null;
+            return;
+        }
 
-            this.SwitchUI(true);
-        };
+        CopyProgressBar.Maximum = progress.Maximum;
 
-        this.Invoke(finish);
+        if (progress.Value == 0)
+        {
+            return;
+        }
+
+        CopyProgressBar.IsIndeterminate = false;
+
+        TaskbarInfo.ProgressState = TaskbarItemProgressState.Normal;
+        TaskbarInfo.ProgressValue = progress.Maximum > 0
+            ? (double)progress.Value / progress.Maximum
+            : 0;
+
+        CopyProgressBar.Value = progress.Value;
+
+        RemainingLabel.Content = Helper.FormatRemainingTime(progress.Bytes, progress.Start, progress.Maximum, progress.Value);
+    }
+
+    private void OnCopyFinished()
+    {
+        TaskbarInfo.ProgressState = TaskbarItemProgressState.None;
+
+        CopyProgressBar.IsIndeterminate = false;
+        CopyProgressBar.Value = CopyProgressBar.Maximum;
+
+        RemainingLabel.Content = ".....";
+
+        this.SwitchUI(true);
     }
 
     private void SwitchUI(bool enable)

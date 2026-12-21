@@ -1,6 +1,8 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using DoenaSoft.AbstractionLayer.IOServices;
 using DoenaSoft.AbstractionLayer.UIServices;
 
@@ -12,65 +14,59 @@ public sealed class Copier
 
     private long _bytes;
 
+    private int _maximum;
+
     private readonly IReadOnlyCollection<CopyItem> _items;
 
     private readonly OverwriteMode _overwrite;
 
     private readonly long _divider;
 
+    private readonly IProgress<CopyProgress> _progress;
+
     private readonly IMainWindowView _view;
 
     private readonly IIOServices _ioServices;
 
-    private Thread _worker;
+    private readonly CancellationTokenSource _cancellation = new CancellationTokenSource();
 
-    private System.Timers.Timer _abortTimer;
-
+    /// <param name="progress">Receives progress reports from a background thread; use a <see cref="Progress{T}"/> created on the UI thread to get them marshalled.</param>
+    /// <param name="view">Is asked for decisions and shows messages from a background thread; it has to marshal to the UI thread itself.</param>
     public Copier(IReadOnlyCollection<CopyItem> items
         , OverwriteMode overwrite
         , long divider
+        , IProgress<CopyProgress> progress
         , IMainWindowView view
         , IIOServices ioServices)
     {
         _items = items;
         _overwrite = overwrite;
         _divider = divider;
+        _progress = progress;
         _view = view;
         _ioServices = ioServices;
     }
 
-    public event EventHandler CopyFinished;
-
-    public void Start()
+    /// <summary>
+    /// Copies all items on a background thread. Errors and cancellation are reported through the view, so the task itself does not fail.
+    /// </summary>
+    public Task RunAsync()
     {
-        _worker = new Thread(this.CopyFiles)
-        {
-            IsBackground = true,
-        };
+        _maximum = (int)(_items.Sum(item => item.SourceFile.Length) / _divider);
 
-        _worker.Start();
+        var task = Task.Run(this.CopyFiles);
+
+        return task;
     }
 
+    /// <summary>
+    /// Requests cancellation; the copy stops after the file that is currently being copied.
+    /// </summary>
     public void Abort()
-    {
-        if (_worker != null)
-        {
-            _abortTimer = new System.Timers.Timer()
-            {
-                Interval = 100,
-            };
-
-            _abortTimer.Elapsed += this.AbortTimerTick;
-            _abortTimer.Start();
-
-            _worker.Abort();
-        }
-    }
+        => _cancellation.Cancel();
 
     private void CopyFiles()
     {
-        var threadAbort = false;
-
         _start = DateTime.UtcNow;
 
         try
@@ -79,43 +75,25 @@ public sealed class Copier
 
             foreach (var item in _items)
             {
+                _cancellation.Token.ThrowIfCancellationRequested();
+
                 if (!this.CopyFile(item))
                 {
                     return;
                 }
             }
         }
+        catch (OperationCanceledException)
+        {
+            _view.ShowMessageBox("The copy process was cancelled.", "Cancelled", MessageButtons.OK, MessageIcon.Warning);
+        }
         catch (System.IO.IOException ioEx)
         {
             _view.ShowMessageBox(ioEx.Message, "?!?", MessageButtons.OK, MessageIcon.Error);
-
-            return;
-        }
-        catch (ThreadAbortException)
-        {
-            _view.ShowMessageBox("The copy process was cancelled.", "Cancelled", MessageButtons.OK, MessageIcon.Warning);
-
-            threadAbort = true;
-
-            return;
         }
         catch (Exception ex)
         {
             _view.ShowMessageBox(ex.Message, "?!?", MessageButtons.OK, MessageIcon.Error);
-
-            return;
-        }
-        finally
-        {
-            if (threadAbort == false)
-            {
-                this.ExecuteOnUI(() =>
-                {
-                    _view.UpdateProgressBar(-1, _divider, _start);
-
-                    CopyFinished?.Invoke(this, EventArgs.Empty);
-                });
-            }
         }
     }
 
@@ -155,14 +133,9 @@ public sealed class Copier
 
     private void SkipFile(CopyItem item)
     {
-        this.ExecuteOnUI(() =>
-        {
-            _view.ProgressBarMax -= (int)(((long)item.SourceFile.Length) / _divider);
+        _maximum -= (int)(item.SourceFile.Length / _divider);
 
-            _view.UpdateProgressBar(_bytes, _divider, _start);
-
-            _view.Refresh();
-        });
+        this.ReportProgress();
     }
 
     private bool OverwriteFile(CopyItem item, IFileInfo targetFile)
@@ -180,12 +153,7 @@ public sealed class Copier
 
         _bytes += (long)item.SourceFile.Length;
 
-        this.ExecuteOnUI(() =>
-        {
-            _view.UpdateProgressBar(_bytes, _divider, _start);
-
-            _view.Refresh();
-        });
+        this.ReportProgress();
 
         return true;
     }
@@ -226,32 +194,10 @@ public sealed class Copier
         return decision;
     }
 
-    private void ExecuteOnUI(Action action)
+    private void ReportProgress()
     {
-        if (_view.InvokeRequired)
-        {
-            _view.Invoke(action);
-        }
-        else
-        {
-            action();
-        }
-    }
+        var value = (int)Math.Min(_bytes / _divider, _maximum);
 
-    private void AbortTimerTick(object sender, EventArgs e)
-    {
-        if (!_worker.IsAlive)
-        {
-            _abortTimer.Stop();
-
-            _worker = null;
-
-            this.ExecuteOnUI(() =>
-            {
-                _view.UpdateProgressBar(-1, _divider, DateTime.UtcNow);
-
-                CopyFinished?.Invoke(this, EventArgs.Empty);
-            });
-        }
+        _progress.Report(new CopyProgress(_bytes, value, _maximum, _start));
     }
 }

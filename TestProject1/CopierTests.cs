@@ -11,17 +11,18 @@ public sealed class CopierTests
 
     private IMainWindowView _view;
 
+    private CollectingProgress _progress;
+
     [TestInitialize]
     public void Initialize()
     {
         _ioServices = TestDoubles.CreateIOServices();
         _view = Substitute.For<IMainWindowView>();
-
-        _view.InvokeRequired.Returns(false);
+        _progress = new CollectingProgress();
     }
 
     [TestMethod]
-    public void Start_CopiesAllFilesAndSignalsFinishWithoutAnyUi()
+    public async Task RunAsync_CopiesAllFilesAndReportsProgressWithoutAnyUi()
     {
         var items = new[]
         {
@@ -29,63 +30,63 @@ public sealed class CopierTests
             CreateItem(@"C:\Src\b.bin", 20, targetExists: false),
         };
 
-        RunToCompletion(items, OverwriteMode.Ask);
+        await RunToCompletion(items, OverwriteMode.Ask);
 
         _ioServices.File.Received(1).Copy(@"C:\Src\a.bin", @"D:\Dst\a.bin", true);
         _ioServices.File.Received(1).Copy(@"C:\Src\b.bin", @"D:\Dst\b.bin", true);
 
-        _view.Received().UpdateProgressBar(10, 1, Arg.Any<DateTime>());
-        _view.Received().UpdateProgressBar(30, 1, Arg.Any<DateTime>());
-        _view.Received(1).UpdateProgressBar(-1, 1, Arg.Any<DateTime>());
+        CollectionAssert.AreEqual(new[] { 10, 30 }, _progress.Reports.Select(report => report.Value).ToArray());
+        Assert.IsTrue(_progress.Reports.All(report => report.Maximum == 30));
         _view.DidNotReceiveWithAnyArgs().ShowMessageBox(default, default, default, default);
     }
 
     [TestMethod]
-    public void Start_CreatesMissingTargetFolder()
+    public async Task RunAsync_CreatesMissingTargetFolder()
     {
         var item = CreateItem(@"C:\Src\a.bin", 10, targetExists: false, targetFolderExists: false);
 
-        RunToCompletion([item], OverwriteMode.Always);
+        await RunToCompletion([item], OverwriteMode.Always);
 
         item.TargetFolder.Received(1).Create();
     }
 
     [TestMethod]
-    public void Start_ExistingTargetWithNever_SkipsFile()
+    public async Task RunAsync_ExistingTargetWithNever_SkipsFileAndShrinksMaximum()
     {
         var item = CreateItem(@"C:\Src\a.bin", 10, targetExists: true);
 
-        RunToCompletion([item], OverwriteMode.Never);
+        await RunToCompletion([item], OverwriteMode.Never);
 
         _ioServices.File.DidNotReceiveWithAnyArgs().Copy(default, default, default);
+        Assert.AreEqual(0, _progress.Reports.Last().Maximum);
     }
 
     [TestMethod]
-    public void Start_ExistingTargetWithAlways_Overwrites()
+    public async Task RunAsync_ExistingTargetWithAlways_Overwrites()
     {
         var item = CreateItem(@"C:\Src\a.bin", 10, targetExists: true);
 
-        RunToCompletion([item], OverwriteMode.Always);
+        await RunToCompletion([item], OverwriteMode.Always);
 
         _ioServices.File.Received(1).Copy(@"C:\Src\a.bin", @"D:\Dst\a.bin", true);
     }
 
     [TestMethod]
-    public void Start_ExistingTargetWithAsk_UsesViewForDecision()
+    public async Task RunAsync_ExistingTargetWithAsk_UsesViewForDecision()
     {
         var item = CreateItem(@"C:\Src\a.bin", 10, targetExists: true);
 
         _view.ShowMessageBox(Arg.Any<string>(), "Overwrite?", MessageButtons.YesNoCancel, MessageIcon.Question)
             .Returns(MessageResult.No);
 
-        RunToCompletion([item], OverwriteMode.Ask);
+        await RunToCompletion([item], OverwriteMode.Ask);
 
         _view.Received(1).ShowMessageBox(Arg.Any<string>(), "Overwrite?", MessageButtons.YesNoCancel, MessageIcon.Question);
         _ioServices.File.DidNotReceiveWithAnyArgs().Copy(default, default, default);
     }
 
     [TestMethod]
-    public void Start_UnexpectedError_IsReportedThroughTheView()
+    public async Task RunAsync_UnexpectedError_IsReportedThroughTheView()
     {
         var item = CreateItem(@"C:\Src\a.bin", 10, targetExists: false);
 
@@ -93,38 +94,57 @@ public sealed class CopierTests
             .When(file => file.Copy(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>()))
             .Do(_ => throw new InvalidOperationException("boom"));
 
-        RunToCompletion([item], OverwriteMode.Always);
+        await RunToCompletion([item], OverwriteMode.Always);
 
         _view.Received(1).ShowMessageBox("boom", "?!?", MessageButtons.OK, MessageIcon.Error);
     }
 
     [TestMethod]
-    public void Start_ViewRequiresInvoke_MarshalsProgressUpdatesThroughView()
+    public async Task Abort_WhileCopying_StopsAfterCurrentFileAndReportsCancellation()
     {
-        _view.InvokeRequired.Returns(true);
-        _view.Invoke(Arg.Any<Delegate>())
-            .Returns(callInfo => callInfo.Arg<Delegate>().DynamicInvoke());
+        var first = CreateItem(@"C:\Src\a.bin", 10, targetExists: false);
+        var second = CreateItem(@"C:\Src\b.bin", 20, targetExists: false);
 
-        var item = CreateItem(@"C:\Src\a.bin", 10, targetExists: false);
+        using var copyStarted = new ManualResetEventSlim();
+        using var releaseCopy = new ManualResetEventSlim();
 
-        RunToCompletion([item], OverwriteMode.Always);
+        _ioServices.File
+            .When(file => file.Copy(@"C:\Src\a.bin", Arg.Any<string>(), Arg.Any<bool>()))
+            .Do(_ =>
+            {
+                copyStarted.Set();
 
-        _view.Received().Invoke(Arg.Any<Delegate>());
-        _view.Received(1).UpdateProgressBar(-1, 1, Arg.Any<DateTime>());
+                releaseCopy.Wait(TimeSpan.FromSeconds(10));
+            });
+
+        var copier = new Copier([first, second], OverwriteMode.Always, 1, _progress, _view, _ioServices);
+
+        var task = copier.RunAsync();
+
+        Assert.IsTrue(copyStarted.Wait(TimeSpan.FromSeconds(10)), "The copy did not start.");
+
+        copier.Abort();
+
+        releaseCopy.Set();
+
+        await task;
+
+        _ioServices.File.DidNotReceive().Copy(@"C:\Src\b.bin", Arg.Any<string>(), Arg.Any<bool>());
+        _view.Received(1).ShowMessageBox(Arg.Any<string>(), "Cancelled", MessageButtons.OK, MessageIcon.Warning);
     }
 
-    private void RunToCompletion(IReadOnlyCollection<CopyItem> items
+    private async Task RunToCompletion(IReadOnlyCollection<CopyItem> items
         , OverwriteMode overwriteMode)
     {
-        using var finished = new ManualResetEventSlim();
+        var copier = new Copier(items, overwriteMode, 1, _progress, _view, _ioServices);
 
-        var copier = new Copier(items, overwriteMode, 1, _view, _ioServices);
+        var task = copier.RunAsync();
 
-        copier.CopyFinished += (_, _) => finished.Set();
+        var finished = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(10)));
 
-        copier.Start();
+        Assert.AreSame(task, finished, "The copier did not finish.");
 
-        Assert.IsTrue(finished.Wait(TimeSpan.FromSeconds(10)), "The copier did not signal CopyFinished.");
+        await task;
     }
 
     private CopyItem CreateItem(string sourcePath
@@ -143,5 +163,21 @@ public sealed class CopierTests
         _ioServices.GetFile(targetPath).Returns(targetFile);
 
         return new CopyItem(sourceFile, targetFolder);
+    }
+
+    private sealed class CollectingProgress : IProgress<CopyProgress>
+    {
+        private readonly List<CopyProgress> _reports = new List<CopyProgress>();
+
+        public IReadOnlyList<CopyProgress> Reports
+            => _reports;
+
+        public void Report(CopyProgress value)
+        {
+            lock (_reports)
+            {
+                _reports.Add(value);
+            }
+        }
     }
 }
