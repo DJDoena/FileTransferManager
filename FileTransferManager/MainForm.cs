@@ -11,7 +11,7 @@ using Microsoft.WindowsAPICodePack.Taskbar;
 
 namespace DoenaSoft.FileTransferManager;
 
-internal partial class MainForm : Form, IMainWindowView
+internal partial class MainForm : Form, IMainWindowView, IFileFilterPrompt
 {
     private readonly MainWindowController _controller;
 
@@ -36,7 +36,7 @@ internal partial class MainForm : Form, IMainWindowView
         _ioServices = iOServices;
         _uiServices = formUIServices;
 
-        _controller = new MainWindowController(_ioServices, _uiServices);
+        _controller = new MainWindowController(_ioServices, _uiServices, this);
 
         this.InitializeComponent();
 
@@ -72,9 +72,7 @@ internal partial class MainForm : Form, IMainWindowView
         {
             ShowNewFolderButton = false,
             Description = "Select Source Folder to Copy",
-            SelectedPath = Directory.Exists(_controller.SelectedSourcePath?.FullName)
-                ? _controller.SelectedSourcePath.FullName
-                : null,
+            SelectedPath = _controller.ExistingSelectedSourcePath,
             RootFolder = Environment.SpecialFolder.MyComputer
         };
 
@@ -86,27 +84,37 @@ internal partial class MainForm : Form, IMainWindowView
 
     private void TryAddFolder(string selectedPath)
     {
-        if (_controller.TryCreateCopyItemFromFolder(selectedPath, out var item))
+        if (_controller.TryCreateCopyItemFromFolder(selectedPath, WithSubFoldersCheckBox.Checked, out var item))
         {
-            this.AddFolder(item.TargetFolder, item.SourceFolder);
+            SourceListBox.Items.Add(item);
+
+            this.FormatBytes();
         }
-        else
+        else if (!MainWindowController.IsOnLetterDrive(selectedPath))
         {
             this.ShowNotOnLetterDriveErrror(selectedPath);
         }
+    }
+
+    public bool TryGetFileFilter(IFolderInfo folder
+        , bool withSubFolders
+        , out string fileFilter)
+    {
+        using var form = new FileFilterForm(folder, withSubFolders);
+
+        var accepted = form.ShowDialog(this) == DialogResult.OK;
+
+        fileFilter = accepted
+            ? form.FileFilter
+            : null;
+
+        return accepted;
     }
 
     private void ShowNotOnLetterDriveErrror(string selectedPath)
         => this.ShowMessageBox($"'{selectedPath}' is not valid.{Environment.NewLine}Please choose file / folder on a letter drive.", "Invalid", MessageButtons.OK, MessageIcon.Warning);
 
     // Drive checks and target dialog moved to MainController
-
-    private void AddFolder(IFolderInfo targetFolder, IFolderInfo sourceFolder)
-    {
-        SourceListBox.Items.Add(new CopyItem(sourceFolder, targetFolder));
-
-        this.FormatBytes();
-    }
     // Target folder selection is handled by MainController
 
     private void OnAddFileButtonClick(object sender, EventArgs e)
@@ -115,9 +123,7 @@ internal partial class MainForm : Form, IMainWindowView
         {
             CheckFileExists = true,
             Title = "Select File(s) to Copy",
-            InitialFolder = Directory.Exists(_controller.SelectedSourcePath?.FullName)
-                ? _controller.SelectedSourcePath.FullName
-                : null,
+            InitialFolder = _controller.ExistingSelectedSourcePath,
             RestoreFolder = true,
         };
 
@@ -146,19 +152,21 @@ internal partial class MainForm : Form, IMainWindowView
         }
     }
 
-    private void AddFiles(IFolderInfo targetFolder, params string[] fileNames)
+    private void OnCopyButtonClick(object sender, EventArgs e)
     {
-        foreach (var fileName in fileNames)
+        if (_copier == null)
         {
-            var sourceFile = _ioServices.GetFile(fileName);
-
-            SourceListBox.Items.Add(new CopyItem(sourceFile, targetFolder));
+            this.StartCopy();
         }
+        else
+        {
+            CopyButton.Enabled = false;
 
-        this.FormatBytes();
+            _copier.Abort();
+        }
     }
 
-    private void OnCopyButtonClick(object sender, EventArgs e)
+    private void StartCopy()
     {
         if (TaskbarManager.IsPlatformSupported)
         {
@@ -236,9 +244,11 @@ internal partial class MainForm : Form, IMainWindowView
 
         SourceListBox.Enabled = enable;
 
-        CopyButton.Enabled = enable;
+        CopyButton.Text = enable
+            ? "Copy"
+            : "Abort";
 
-        CopyButton.Visible = enable;
+        CopyButton.Enabled = true;
 
         WithSubFoldersCheckBox.Enabled = enable;
 
@@ -247,9 +257,6 @@ internal partial class MainForm : Form, IMainWindowView
         ImportListButton.Enabled = enable;
 
         this.UseWaitCursor = inverse;
-
-        AbortButton.Enabled = inverse;
-        AbortButton.Visible = inverse;
     }
 
     private void OnCopyFinished(object sender, EventArgs e)
@@ -345,20 +352,17 @@ internal partial class MainForm : Form, IMainWindowView
         RemaingLabel.Text = Helper.FormatRemainingTime(bytes, start, CopyProgressBar.Maximum, CopyProgressBar.Value);
     }
 
-    private void OnAbortButtonClick(object sender, EventArgs e)
-        => _copier.Abort();
-
-    private void OnAbortButtonMouseEnter(object sender, EventArgs e)
+    private void OnCopyButtonMouseEnter(object sender, EventArgs e)
     {
-        if (AbortButton.Visible)
+        if (_copier != null)
         {
             this.UseWaitCursor = false;
         }
     }
 
-    private void OnAbortButtonMouseLeave(object sender, EventArgs e)
+    private void OnCopyButtonMouseLeave(object sender, EventArgs e)
     {
-        if (AbortButton.Visible)
+        if (_copier != null)
         {
             this.UseWaitCursor = true;
         }
@@ -385,25 +389,14 @@ internal partial class MainForm : Form, IMainWindowView
         {
             try
             {
-                using var sr = new StreamReader(ofd.FileName, Encoding.GetEncoding(1252));
+                var items = _controller.ReadImportList(ofd.FileName);
 
-                while (sr.EndOfStream == false)
+                foreach (var item in items)
                 {
-                    var itemParts = sr.ReadLine().Split(';');
-
-                    if (itemParts.Length != 2)
-                    {
-                        continue;
-                    }
-                    else if (Directory.Exists(itemParts[0]))
-                    {
-                        this.AddFolder(_ioServices.GetFolder(itemParts[1]), _ioServices.GetFolder(itemParts[0]));
-                    }
-                    else if (File.Exists(itemParts[0]))
-                    {
-                        this.AddFiles(_ioServices.GetFolder(itemParts[1]), itemParts[0]);
-                    }
+                    SourceListBox.Items.Add(item);
                 }
+
+                this.FormatBytes();
             }
             catch (Exception ex)
             {

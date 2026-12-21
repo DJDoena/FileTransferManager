@@ -3,6 +3,7 @@ using DoenaSoft.AbstractionLayer.UIServices;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 namespace DoenaSoft.FileTransferManager;
 
@@ -15,13 +16,59 @@ public static class Helper
             ? System.IO.SearchOption.AllDirectories
             : System.IO.SearchOption.TopDirectoryOnly;
 
-        var files = sourceFolderItem.SourceFolder.GetFiles("*.*", option);
+        var files = GetFiles(sourceFolderItem, option);
 
         var result = files
             .Select(file => AddFolderFile(sourceFolderItem, file))
             .ToList();
 
         return result;
+    }
+
+    public static FileFilterPreview CalculatePreview(IFolderInfo folder
+        , string fileFilter
+        , bool withSubFolders
+        , CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var option = withSubFolders
+                ? System.IO.SearchOption.AllDirectories
+                : System.IO.SearchOption.TopDirectoryOnly;
+
+            var files = GetFiles(new CopyItem(folder, folder, fileFilter), option, cancellationToken);
+
+            var preview = new FileFilterPreview(files.Count(), files.Sum(file => file.Length));
+
+            return preview;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return FileFilterPreview.Unavailable;
+        }
+    }
+
+    private static IEnumerable<IFileInfo> GetFiles(CopyItem folderItem
+        , System.IO.SearchOption option
+        , CancellationToken cancellationToken = default)
+    {
+        var files = new Dictionary<string, IFileInfo>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var pattern in folderItem.FileFilterPatterns)
+        {
+            foreach (var file in folderItem.SourceFolder.GetFiles(pattern, option))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                files[file.FullName] = file;
+            }
+        }
+
+        return files.Values;
     }
 
     private static CopyItem AddFolderFile(CopyItem sourceFolderItem
@@ -53,7 +100,7 @@ public static class Helper
                         ? System.IO.SearchOption.AllDirectories
                         : System.IO.SearchOption.TopDirectoryOnly;
 
-                    var files = item.SourceFolder.GetFiles("*.*", option);
+                    var files = GetFiles(item, option);
 
                     foreach (var file in files)
                     {

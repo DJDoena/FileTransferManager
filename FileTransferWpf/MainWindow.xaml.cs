@@ -12,7 +12,7 @@ using DoenaSoft.AbstractionLayer.UIServices;
 
 namespace DoenaSoft.FileTransferManager;
 
-public partial class MainWindow : Window, IMainWindowView
+public partial class MainWindow : Window, IMainWindowView, IFileFilterPrompt
 {
     private readonly IIOServices _ioServices;
 
@@ -28,7 +28,7 @@ public partial class MainWindow : Window, IMainWindowView
         _ioServices = ioServices;
         _uiServices = uiServices;
 
-        _controller = new MainWindowController(_ioServices, _uiServices);
+        _controller = new MainWindowController(_ioServices, _uiServices, this);
 
         this.InitializeComponent();
 
@@ -100,6 +100,24 @@ public partial class MainWindow : Window, IMainWindowView
         RemainingLabel.Content = Helper.FormatRemainingTime(bytes, start, (int)CopyProgressBar.Maximum, value);
     }
 
+    public bool TryGetFileFilter(IFolderInfo folder
+        , bool withSubFolders
+        , out string fileFilter)
+    {
+        var window = new FileFilterWindow(folder, withSubFolders)
+        {
+            Owner = this,
+        };
+
+        var accepted = window.ShowDialog() == true;
+
+        fileFilter = accepted
+            ? window.FileFilter
+            : null;
+
+        return accepted;
+    }
+
     public void Refresh()
     {
         Action refresh = () =>
@@ -117,15 +135,13 @@ public partial class MainWindow : Window, IMainWindowView
         {
             ShowNewFolderButton = false,
             Description = "Select Source Folder to Copy",
-            SelectedPath = System.IO.Directory.Exists(_controller.SelectedSourcePath?.FullName)
-                ? _controller.SelectedSourcePath.FullName
-                : null,
+            SelectedPath = _controller.ExistingSelectedSourcePath,
             RootFolder = Environment.SpecialFolder.MyComputer
         };
 
         if (_uiServices.ShowFolderBrowserDialog(options, out var selected))
         {
-            if (_controller.TryCreateCopyItemFromFolder(selected, out var item))
+            if (_controller.TryCreateCopyItemFromFolder(selected, WithSubFoldersCheckBox.IsChecked == true, out var item))
             {
                 SourceListBox.Items.Add(item);
                 this.FormatBytes();
@@ -146,9 +162,7 @@ public partial class MainWindow : Window, IMainWindowView
         {
             CheckFileExists = true,
             Title = "Select File(s) to Copy",
-            InitialFolder = System.IO.Directory.Exists(_controller.SelectedSourcePath?.FullName)
-                ? _controller.SelectedSourcePath.FullName
-                : null,
+            InitialFolder = _controller.ExistingSelectedSourcePath,
             RestoreFolder = true,
         };
 
@@ -243,6 +257,20 @@ public partial class MainWindow : Window, IMainWindowView
 
     private void OnCopyClick(object sender, RoutedEventArgs e)
     {
+        if (_copier == null)
+        {
+            this.StartCopy();
+        }
+        else
+        {
+            CopyButton.IsEnabled = false;
+
+            _copier.Abort();
+        }
+    }
+
+    private void StartCopy()
+    {
         TaskbarInfo.ProgressState = TaskbarItemProgressState.Normal;
         TaskbarInfo.ProgressValue = 0;
 
@@ -319,13 +347,6 @@ public partial class MainWindow : Window, IMainWindowView
         }
     }
 
-    private void OnAbortClick(object sender, RoutedEventArgs e)
-    {
-        AbortButton.IsEnabled = false;
-
-        _copier?.Abort();
-    }
-
     private void OnCopyFinished(object sender, EventArgs e)
     {
         // CopyFinished may be raised from a timer thread after an abort
@@ -350,19 +371,14 @@ public partial class MainWindow : Window, IMainWindowView
         WithSubFoldersCheckBox.IsEnabled = enable;
         OverwriteComboBox.IsEnabled = enable;
 
-        CopyButton.IsEnabled = enable;
-        CopyButton.Visibility = enable
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        CopyButton.Content = enable
+            ? "Copy"
+            : "Abort";
+        CopyButton.IsEnabled = true;
 
         this.Cursor = enable
             ? null
             : System.Windows.Input.Cursors.Wait;
-
-        AbortButton.IsEnabled = !enable;
-        AbortButton.Visibility = enable
-            ? Visibility.Collapsed
-            : Visibility.Visible;
     }
 
     private void FormatBytes()

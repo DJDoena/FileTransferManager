@@ -1,5 +1,6 @@
 <Solution>
   <Project Path="FileTransferLib/FileTransferLib.csproj" />
-  <Project Path="FileTransferManager/FileTransferManager.csproj" DefaultStartup="true" />
+  <Project Path="FileTransferManager/FileTransferManager.csproj" />
   <Project Path="FileTransferWpf/FileTransferWpf.csproj" />
+  <Project Path="TestProject1/TestProject1.csproj" Id="e9cbb947-52e5-4f88-980b-2a4f2761b862" />
 </Solution>
