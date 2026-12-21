@@ -246,9 +246,12 @@ public sealed class Copier
 
             _worker = null;
 
-            _view.UpdateProgressBar(-1, _divider, DateTime.UtcNow);
+            this.ExecuteOnUI(() =>
+            {
+                _view.UpdateProgressBar(-1, _divider, DateTime.UtcNow);
 
-            CopyFinished?.Invoke(this, EventArgs.Empty);
+                CopyFinished?.Invoke(this, EventArgs.Empty);
+            });
         }
     }
 }

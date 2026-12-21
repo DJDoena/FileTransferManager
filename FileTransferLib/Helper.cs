@@ -112,6 +112,45 @@ public static class Helper
         return $"{roundBytes}{bytesPower}";
     }
 
+    public static string FormatRemainingTime(long bytes
+        , DateTime start
+        , int progressMax
+        , int progressValue)
+    {
+        var span = DateTime.UtcNow.Subtract(start);
+
+        var completeTimeTicks = (decimal)progressMax / progressValue * span.Ticks;
+
+        var remainingTime = new TimeSpan(Convert.ToInt64(completeTimeTicks) - span.Ticks);
+
+        var speed = bytes * 1000m / (decimal)span.TotalMilliseconds;
+
+        var speedText = $" ({FormatBytes(Convert.ToInt64(speed))}/s)";
+
+        string text;
+        if (remainingTime.Hours > 0)
+        {
+            var minutes = remainingTime.Minutes;
+
+            if (remainingTime.Seconds > 30)
+            {
+                minutes++;
+            }
+
+            text = $"est. {remainingTime.Hours} hours, {minutes} minutes remaining{speedText}";
+        }
+        else if (remainingTime.Minutes > 0)
+        {
+            text = $"est. {remainingTime.Minutes} minutes, {remainingTime.Seconds} seconds remaining{speedText}";
+        }
+        else
+        {
+            text = $"est. {remainingTime.Seconds} seconds remaining{speedText}";
+        }
+
+        return text;
+    }
+
     public static (long bytes, long divider) CheckDriveSize(IEnumerable<CopyItem> items
         , IMainWindowView view
         , IIOServices ioServices)

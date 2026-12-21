@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Text.RegularExpressions;
 using DoenaSoft.AbstractionLayer.IOServices;
 using DoenaSoft.AbstractionLayer.UIServices;
@@ -96,6 +97,36 @@ public sealed class MainWindowController
         _selectedSourcePath = _ioServices.GetFile(first).Folder;
 
         return true;
+    }
+
+    public List<CopyItem> ReadImportList(string fileName)
+    {
+        var items = new List<CopyItem>();
+
+        using var reader = new StreamReader(fileName, Encoding.GetEncoding(1252));
+
+        while (!reader.EndOfStream)
+        {
+            var itemParts = reader.ReadLine().Split(';');
+
+            if (itemParts.Length != 2)
+            {
+                continue;
+            }
+
+            var targetFolder = _ioServices.GetFolder(itemParts[1]);
+
+            if (Directory.Exists(itemParts[0]))
+            {
+                items.Add(new CopyItem(_ioServices.GetFolder(itemParts[0]), targetFolder));
+            }
+            else if (File.Exists(itemParts[0]))
+            {
+                items.Add(new CopyItem(_ioServices.GetFile(itemParts[0]), targetFolder));
+            }
+        }
+
+        return items;
     }
 
     private bool ShowTargetDialog(out IFolderInfo targetFolder)

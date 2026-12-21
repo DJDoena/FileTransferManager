@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Shell;
 using DoenaSoft.AbstractionLayer.IOServices;
 using DoenaSoft.AbstractionLayer.UIServices;
 
@@ -70,6 +71,9 @@ public partial class MainWindow : Window, IMainWindowView
     {
         if (bytes == -1)
         {
+            TaskbarInfo.ProgressState = TaskbarItemProgressState.None;
+
+            CopyProgressBar.IsIndeterminate = false;
             CopyProgressBar.Value = CopyProgressBar.Maximum;
 
             RemainingLabel.Content = ".....";
@@ -79,7 +83,21 @@ public partial class MainWindow : Window, IMainWindowView
 
         var value = (int)(bytes / divider);
 
+        if (value == 0)
+        {
+            return;
+        }
+
+        CopyProgressBar.IsIndeterminate = false;
+
+        TaskbarInfo.ProgressState = TaskbarItemProgressState.Normal;
+        TaskbarInfo.ProgressValue = CopyProgressBar.Maximum > 0
+            ? value / CopyProgressBar.Maximum
+            : 0;
+
         CopyProgressBar.Value = value;
+
+        RemainingLabel.Content = Helper.FormatRemainingTime(bytes, start, (int)CopyProgressBar.Maximum, value);
     }
 
     public void Refresh()
@@ -112,8 +130,15 @@ public partial class MainWindow : Window, IMainWindowView
                 SourceListBox.Items.Add(item);
                 this.FormatBytes();
             }
+            else if (!MainWindowController.IsOnLetterDrive(selected))
+            {
+                this.ShowNotOnLetterDriveError(selected);
+            }
         }
     }
+
+    private void ShowNotOnLetterDriveError(string selectedPath)
+        => this.ShowMessageBox($"'{selectedPath}' is not valid.{Environment.NewLine}Please choose file / folder on a letter drive.", "Invalid", MessageButtons.OK, MessageIcon.Warning);
 
     private void OnAddFileClick(object sender, RoutedEventArgs e)
     {
@@ -138,6 +163,48 @@ public partial class MainWindow : Window, IMainWindowView
 
                 this.FormatBytes();
             }
+            else if (files?.Length > 0 && !MainWindowController.IsOnLetterDrive(files[0]))
+            {
+                this.ShowNotOnLetterDriveError(files[0]);
+            }
+        }
+    }
+
+    private void OnImportListClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog()
+        {
+            CheckFileExists = true,
+            Filter = "Text files|*.lst;*.txt",
+            Multiselect = false,
+            RestoreDirectory = true,
+        };
+
+        if (dialog.ShowDialog(this) == true)
+        {
+            try
+            {
+                var items = _controller.ReadImportList(dialog.FileName);
+
+                foreach (var item in items)
+                {
+                    SourceListBox.Items.Add(item);
+                }
+
+                this.FormatBytes();
+            }
+            catch (Exception ex)
+            {
+                this.ShowMessageBox(ex.Message, "Error", MessageButtons.OK, MessageIcon.Error);
+            }
+        }
+    }
+
+    private void OnSourceListBoxKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Delete)
+        {
+            this.OnRemoveEntryClick(sender, e);
         }
     }
 
@@ -176,6 +243,11 @@ public partial class MainWindow : Window, IMainWindowView
 
     private void OnCopyClick(object sender, RoutedEventArgs e)
     {
+        TaskbarInfo.ProgressState = TaskbarItemProgressState.Normal;
+        TaskbarInfo.ProgressValue = 0;
+
+        CopyProgressBar.Value = 0;
+
         var targetItems = new List<CopyItem>();
 
         foreach (var sourceItem in this.SourceListBoxItems)
@@ -199,62 +271,108 @@ public partial class MainWindow : Window, IMainWindowView
         var (allBytes, divider) = Helper.CheckDriveSize(targetItems, this, _ioServices);
 
         if (allBytes <= 0)
+        {
+            TaskbarInfo.ProgressState = TaskbarItemProgressState.None;
+
+            if (allBytes == 0)
+            {
+                this.ShowMessageBox("There is nothing to copy.", "Nothing to Copy", MessageButtons.OK, MessageIcon.Information);
+            }
+
             return;
+        }
 
         CopyProgressBar.Maximum = (int)(allBytes / divider);
 
         targetItems.Sort((l, r) => l.SourceFile.FullName.CompareTo(r.SourceFile.FullName));
 
-        // determine overwrite mode from UI (OverwriteComboBox)
-        var overwrite = OverwriteMode.Ask;
+        var overwriteText = (OverwriteComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString();
+
+        var overwrite = Enum.TryParse(overwriteText, out OverwriteMode selectedOverwrite)
+            ? selectedOverwrite
+            : OverwriteMode.Ask;
+
+        this.SwitchUI(false);
+
+        TaskbarInfo.ProgressState = TaskbarItemProgressState.Indeterminate;
+
+        CopyProgressBar.IsIndeterminate = true;
 
         try
         {
-            if (this.FindName("OverwriteComboBox") is not ComboBox overwriteCb)
-            {
-                var root = this.Content as Grid;
-                overwriteCb = root?.Children.OfType<StackPanel>().FirstOrDefault()?.Children.OfType<ComboBox>().FirstOrDefault(c => c.Name == "OverwriteComboBox");
-            }
+            _copier = new Copier(targetItems.AsReadOnly(), overwrite, divider, this, _ioServices);
 
-            if (overwriteCb != null && overwriteCb.SelectedItem != null)
-            {
-                string text = null;
-                if (overwriteCb.SelectedItem is ComboBoxItem cbi)
-                    text = cbi.Content?.ToString();
-                else
-                    text = overwriteCb.SelectedItem.ToString();
+            _copier.CopyFinished += this.OnCopyFinished;
 
-                if (!string.IsNullOrEmpty(text))
-                {
-                    overwrite = (OverwriteMode)Enum.Parse(typeof(OverwriteMode), text);
-                }
-            }
+            _copier.Start();
         }
         catch
         {
-            overwrite = OverwriteMode.Ask;
+            _copier = null;
+
+            CopyProgressBar.IsIndeterminate = false;
+            TaskbarInfo.ProgressState = TaskbarItemProgressState.None;
+
+            this.SwitchUI(true);
+
+            throw;
         }
-
-        _copier = new Copier(targetItems.AsReadOnly(), overwrite, divider, this, _ioServices);
-
-        _copier.CopyFinished += this.OnCopyFinished;
-
-        _copier.Start();
     }
 
     private void OnAbortClick(object sender, RoutedEventArgs e)
     {
+        AbortButton.IsEnabled = false;
+
         _copier?.Abort();
     }
 
     private void OnCopyFinished(object sender, EventArgs e)
     {
-        _copier.CopyFinished -= this.OnCopyFinished;
-        _copier = null;
+        // CopyFinished may be raised from a timer thread after an abort
+        Action finish = () =>
+        {
+            _copier.CopyFinished -= this.OnCopyFinished;
+            _copier = null;
+
+            this.SwitchUI(true);
+        };
+
+        this.Invoke(finish);
+    }
+
+    private void SwitchUI(bool enable)
+    {
+        AddFolderButton.IsEnabled = enable;
+        AddFileButton.IsEnabled = enable;
+        RemoveEntryButton.IsEnabled = enable;
+        ClearListButton.IsEnabled = enable;
+        SourceListBox.IsEnabled = enable;
+        WithSubFoldersCheckBox.IsEnabled = enable;
+        OverwriteComboBox.IsEnabled = enable;
+
+        CopyButton.IsEnabled = enable;
+        CopyButton.Visibility = enable
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        this.Cursor = enable
+            ? null
+            : System.Windows.Input.Cursors.Wait;
+
+        AbortButton.IsEnabled = !enable;
+        AbortButton.Visibility = enable
+            ? Visibility.Collapsed
+            : Visibility.Visible;
     }
 
     private void FormatBytes()
     {
+        // raised while the window is being initialized, before all controls exist
+        if (SizeLabel == null || SourceListBox == null)
+        {
+            return;
+        }
+
         SizeLabel.Content = SourceListBox.Items.Count > 0
             ? Helper.FormatBytes(Helper.CalculateBytes(this.SourceListBoxItems, WithSubFoldersCheckBox.IsChecked == true))
             : "0 Byte";

@@ -192,12 +192,24 @@ internal partial class MainForm : Form, IMainWindowView
 
         if (allBytes <= 0)
         {
+            if (TaskbarManager.IsPlatformSupported)
+            {
+                TaskbarManager.Instance.SetProgressState(TaskbarProgressBarState.NoProgress);
+            }
+
+            if (allBytes == 0)
+            {
+                this.ShowMessageBox("There is nothing to copy.", "Nothing to Copy", MessageButtons.OK, MessageIcon.Information);
+            }
+
             return;
         }
 
         CopyProgressBar.Maximum = (int)(allBytes / divider);
 
         this.SwitchUI(false);
+
+        this.SetIndeterminateProgress(true);
 
         targetItems.Sort((left, right) => left.SourceFile.FullName.CompareTo(right.SourceFile.FullName));
 
@@ -270,6 +282,23 @@ internal partial class MainForm : Form, IMainWindowView
         this.FormatBytes();
     }
 
+    private bool IsIndeterminateProgress
+        => CopyProgressBar.Style == ProgressBarStyle.Marquee;
+
+    private void SetIndeterminateProgress(bool indeterminate)
+    {
+        CopyProgressBar.Style = indeterminate
+            ? ProgressBarStyle.Marquee
+            : ProgressBarStyle.Continuous;
+
+        if (TaskbarManager.IsPlatformSupported)
+        {
+            TaskbarManager.Instance.SetProgressState(indeterminate
+                ? TaskbarProgressBarState.Indeterminate
+                : TaskbarProgressBarState.Normal);
+        }
+    }
+
     public void UpdateProgressBar(long bytes, long divider, DateTime start)
     {
         if (bytes == -1)
@@ -279,6 +308,8 @@ internal partial class MainForm : Form, IMainWindowView
                 TaskbarManager.Instance.SetProgressState(TaskbarProgressBarState.NoProgress);
             }
 
+            CopyProgressBar.Style = ProgressBarStyle.Continuous;
+
             CopyProgressBar.Value = CopyProgressBar.Maximum;
 
             RemaingLabel.Text = ".....";
@@ -287,7 +318,12 @@ internal partial class MainForm : Form, IMainWindowView
         {
             var value = (int)(bytes / divider);
 
-            if (TaskbarManager.IsPlatformSupported)
+            if (value > 0 && CopyProgressBar.Style == ProgressBarStyle.Marquee)
+            {
+                this.SetIndeterminateProgress(false);
+            }
+
+            if (TaskbarManager.IsPlatformSupported && !this.IsIndeterminateProgress)
             {
                 TaskbarManager.Instance.SetProgressValue(value, CopyProgressBar.Maximum);
             }
@@ -306,35 +342,7 @@ internal partial class MainForm : Form, IMainWindowView
 
     private void SetRemaingLabelText(long bytes, DateTime start)
     {
-        var span = DateTime.UtcNow.Subtract(start);
-
-        var completeTimeTicks = (decimal)(CopyProgressBar.Maximum) / CopyProgressBar.Value * span.Ticks;
-
-        var remainingTime = new TimeSpan(Convert.ToInt64(completeTimeTicks) - span.Ticks);
-
-        var speed = bytes * 1000m / (decimal)(span.TotalMilliseconds);
-
-        var speedText = $" ({Helper.FormatBytes(Convert.ToInt64(speed))}/s)";
-
-        if (remainingTime.Hours > 0)
-        {
-            var minutes = remainingTime.Minutes;
-
-            if (remainingTime.Seconds > 30)
-            {
-                minutes++;
-            }
-
-            RemaingLabel.Text = $"est. {remainingTime.Hours} hours, {minutes} minutes remaining{speedText}";
-        }
-        else if (remainingTime.Minutes > 0)
-        {
-            RemaingLabel.Text = $"est. {remainingTime.Minutes} minutes, {remainingTime.Seconds} seconds remaining{speedText}";
-        }
-        else
-        {
-            RemaingLabel.Text = $"est. {remainingTime.Seconds} seconds remaining{speedText}";
-        }
+        RemaingLabel.Text = Helper.FormatRemainingTime(bytes, start, CopyProgressBar.Maximum, CopyProgressBar.Value);
     }
 
     private void OnAbortButtonClick(object sender, EventArgs e)
